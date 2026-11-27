@@ -26,6 +26,42 @@ async function start(jobs: JobManager, command: string, options: Parameters<JobM
   throw new Error("Expected a background handoff");
 }
 
+test("agent 停止由本次结果交付：运行中、刚结束未通知均不再通知，已通知不重复", async t => {
+  const deliveries: Array<{ id: string; wake: boolean }> = [];
+  const jobs = new JobManager(createLocalBashOperations(), (job, delivery) => deliveries.push({ id: job.id, wake: delivery.wake }));
+  t.after(() => jobs.shutdown());
+  const running = await start(jobs, "printf alive; sleep 5");
+  await until(() => jobs.get(running).output_bytes > 0);
+  const stopped = await jobs.stopForAgent(running);
+  assert.equal(stopped.delivered, true);
+  assert.equal(stopped.job.status, "stopped");
+  // 刚自然结束、通知尚未发出（工具调用尚未返回）时，由 stop 接收结果。
+  let pending = "";
+  try { await jobs.run("printf done", process.cwd(), { background: true }); } catch (error) { pending = (error as Backgrounded).jobId; }
+  await until(() => jobs.get(pending).status === "completed");
+  assert.deepEqual(await jobs.stopForAgent(pending), { job: jobs.get(pending), delivered: true });
+  jobs.returned(pending);
+  const reported = await start(jobs, "printf reported");
+  await until(() => deliveries.length === 1);
+  assert.deepEqual(deliveries, [{ id: reported, wake: true }]);
+  assert.equal((await jobs.stopForAgent(reported)).delivered, false);
+  await delay(30);
+  assert.deepEqual(deliveries, [{ id: reported, wake: true }]);
+});
+
+test("用户停止后台任务保留完成记录但不唤醒，前台任务不受影响", async t => {
+  const deliveries: Array<{ id: string; status: string; wake: boolean }> = [];
+  const jobs = new JobManager(createLocalBashOperations(), (job, delivery) => deliveries.push({ id: job.id, status: job.status, wake: delivery.wake }));
+  t.after(() => jobs.shutdown());
+  const id = await start(jobs, "sleep 5");
+  assert.equal((await jobs.stop(id)).status, "stopped");
+  await until(() => deliveries.length === 1);
+  assert.deepEqual(deliveries, [{ id, status: "stopped", wake: false }]);
+  const natural = await start(jobs, "printf natural");
+  await until(() => deliveries.length === 2);
+  assert.deepEqual(deliveries[1], { id: natural, status: "completed", wake: true });
+});
+
 test("短命令保留真实退出码和输出，不发送后台通知", async t => {
   const { jobs, notices } = manager();
   t.after(() => jobs.shutdown());

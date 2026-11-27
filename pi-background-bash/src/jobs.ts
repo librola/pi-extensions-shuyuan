@@ -44,6 +44,16 @@ interface Job extends JobSnapshot {
   returned: boolean;
   notified: boolean;
   stopReason?: "stopped" | "output_limit" | "failed";
+  // 用户从界面停止时模型并不知情：仍保存完成记录，但不唤醒模型。
+  stoppedByUser?: boolean;
+}
+export interface CompletionDelivery {
+  wake: boolean;
+}
+export interface AgentStopResult {
+  job: JobSnapshot;
+  // true 表示终态结果由本次工具调用交付，不会再有 completion 消息。
+  delivered: boolean;
 }
 export interface JobLogLifecycle {
   directory(): string;
@@ -107,14 +117,14 @@ export function getDefaultWaitSeconds(config: unknown): number {
 export class JobManager {
   private readonly jobs = new Map<string, Job>();
   private readonly operations: BashOperations;
-  private readonly onComplete: (job: JobSnapshot) => void;
+  private readonly onComplete: (job: JobSnapshot, delivery: CompletionDelivery) => void;
   private readonly maxLogBytes: number;
   private readonly maxRunning: number;
   private readonly logs?: JobLogLifecycle;
   private logDirectory?: string;
   private closed = false;
 
-  constructor(operations: BashOperations, onComplete: (job: JobSnapshot) => void, limits = { maxLogBytes: MAX_LOG_BYTES, maxRunning: 16 }, logs?: JobLogLifecycle) {
+  constructor(operations: BashOperations, onComplete: (job: JobSnapshot, delivery: CompletionDelivery) => void, limits = { maxLogBytes: MAX_LOG_BYTES, maxRunning: 16 }, logs?: JobLogLifecycle) {
     this.operations = operations;
     this.onComplete = onComplete;
     this.maxLogBytes = limits.maxLogBytes;
@@ -198,7 +208,7 @@ export class JobManager {
     if (this.closed || !job.background || !job.returned || job.notified || job.status === "running") return;
     job.notified = true;
     try {
-      this.onComplete(this.snapshot(job));
+      this.onComplete(this.snapshot(job), { wake: !job.stoppedByUser });
     } catch (error) {
       // 通知异常不能变成未捕获的微任务异常，导致整个 Pi 进程退出。
       console.error("[pi-background-bash] Completion notification failed:", error);
@@ -216,14 +226,34 @@ export class JobManager {
     }
   }
 
+  /** 用户从界面停止任务：后台任务仍保存完成记录，但不唤醒模型。 */
   async stop(id: string): Promise<JobSnapshot> {
     const job = this.requireJob(id);
     if (job.status === "running") {
+      job.stoppedByUser = true;
       job.stopReason = "stopped";
       job.controller.abort();
       await job.done;
     }
     return this.snapshot(job);
+  }
+
+  /**
+   * agent 停止任务：后台任务的终态由本次工具结果交付，不再发送 completion。
+   *
+   * 任务恰好已自然结束但尚未通知时同样由本次调用接收；已经通知过的任务只返回当前状态。
+   */
+  async stopForAgent(id: string): Promise<AgentStopResult> {
+    const job = this.requireJob(id);
+    // 必须在终止前同步占用通知，排队中的完成通知随后会跳过本任务。
+    const delivered = job.background && !job.notified;
+    if (delivered) job.notified = true;
+    if (job.status === "running") {
+      job.stopReason = "stopped";
+      job.controller.abort();
+      await job.done;
+    }
+    return { job: this.snapshot(job), delivered };
   }
 
   async shutdown(): Promise<void> {

@@ -148,6 +148,20 @@ test("被回收的前台完整日志不改变退出状态，输出查询明确�
   assert.equal(jobs.get(job.id).exit_code, 0);
 });
 
+test("agent 停止交付的后台结果按 stop 工具结果确认已读，原 handoff 结果不算", async t => {
+  const f = fixture(t); const store = f.store(); const result = f.log(store, 0, true);
+  store.finished({ ...result.job, status: "stopped", ended_at: f.now() });
+  store.resultDeliveredBy(result.path, "stop-call");
+  const handoff = { role: "toolResult", toolCallId: "call-0", timestamp: f.now(), content: [{ type: "text", text: "partial" }] };
+  store.observedToolResult(handoff); f.response(store, [handoff], "toolUse", { messages: [{ tool_call_id: "call-0", content: "partial" }] });
+  assert.equal((await store.collect()).deleted, 0);
+  f.advance(1000);
+  const stop = { role: "toolResult", toolCallId: "stop-call", timestamp: f.now(), content: [{ type: "text", text: "Background bash stopped. partial" }] };
+  store.observedToolResult(stop);
+  f.response(store, [stop], "stop", { messages: [{ role: "tool", tool_call_id: "stop-call", content: "Background bash stopped. partial" }] });
+  assert.equal((await store.collect()).deleted, 1);
+});
+
 test("运行中 handoff 不能把后来才完成的后台结果提前标为已读", async t => {
   const f = fixture(t); const store = f.store(); const result = f.log(store, 0, true);
   const handoff = { role: "toolResult", toolCallId: "call-0", timestamp: f.now(), content: [{ type: "text", text: "running" }] };

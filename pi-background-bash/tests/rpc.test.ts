@@ -67,6 +67,20 @@ test("协议的 stop 终止原任务，background 移交原前台命令而不重
   assert.equal((await rpc(h.events, "output", { id })).data.output, "once");
 });
 
+test("用户经协议停止后台任务时保存完成记录，不唤醒模型", async t => {
+  const h = harness();
+  t.after(() => h.close());
+  await h.emit("session_start");
+  const id = (await h.call("bash", { command: "printf user; sleep 5", background: true })).structuredContent as Record<string, unknown>;
+  await until(async () => (await rpc(h.events, "output", { id: id.job_id })).data.output === "user");
+  assert.equal((await rpc(h.events, "stop", { id: id.job_id })).data.job.status, "stopped");
+  await until(() => h.messages.length === 1);
+  await delay(50);
+  assert.deepEqual(h.messages.map(item => item.message.customType), ["pi-background-bash:completion"]);
+  assert.equal(h.messages[0]!.message.details.status, "stopped");
+  assert.deepEqual(h.messages[0]!.options, { triggerTurn: false });
+});
+
 test("同目录的不同会话不能经事件协议查询或停止彼此任务", async t => {
   const first = harness({ sessionId: "first" });
   const second = harness({ cwd: first.cwd, sessionId: "second" });

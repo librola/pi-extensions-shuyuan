@@ -11,7 +11,7 @@ const collectingRoots = new Set<string>();
 const failedIndexOwners = new Set<LogRetention>();
 
 export { LOG_INDEX_NAME } from "./log-context.ts";
-export type RetainedLog = { path: string; id: string; toolCallId?: string; resultTimestamp?: number; contentHash?: string; fingerprints?: Array<{ head: string; length: number; hash: string }>; resultKind?: "completion" | "tool"; startedAt: number; endedAt?: number; running: boolean; background?: boolean; fileStamp?: string; seen: boolean };
+export type RetainedLog = { path: string; id: string; toolCallId?: string; resultToolCallId?: string; resultTimestamp?: number; contentHash?: string; fingerprints?: Array<{ head: string; length: number; hash: string }>; resultKind?: "completion" | "tool"; startedAt: number; endedAt?: number; running: boolean; background?: boolean; fileStamp?: string; seen: boolean };
 type LogIndex = {
   version: 1; sessionId: string; sessionFile?: string; ownerPid: number; closed: boolean;
   activityAt: number; contextAt: number; contextConfirmed: boolean; inFlight: boolean; uncertain?: boolean; uncertainAt?: number;
@@ -43,9 +43,10 @@ function payloadContains(payload: unknown, record: RetainedLog): boolean {
     return false;
   }));
   if (record.resultKind === "completion") return matches(strings);
-  if (typeof record.toolCallId !== "string") return false;
+  const callId = resultCallId(record);
+  if (callId === undefined) return false;
   // 空输出等通用正文不能借另一条工具结果证明已读，必须在同一个工具 ID 对象中匹配原文。
-  return objects.some(object => Object.values(object).includes(record.toolCallId) && matches(Object.values(object).flatMap(value => typeof value === "string" ? [value] : Array.isArray(value) ? value.flatMap(item => typeof item?.text === "string" ? [item.text] : []) : [])));
+  return objects.some(object => Object.values(object).includes(callId) && matches(Object.values(object).flatMap(value => typeof value === "string" ? [value] : Array.isArray(value) ? value.flatMap(item => typeof item?.text === "string" ? [item.text] : []) : [])));
 }
 
 function alive(pid: number): boolean {
@@ -78,6 +79,7 @@ function loadIndex(directory: string): LoadedIndex | undefined {
       && LOG_FILE_PATTERN.test(basename(record.path)) && typeof record.id === "string" && Number.isFinite(record.startedAt)
       && (record.endedAt === undefined || Number.isFinite(record.endedAt)) && typeof record.running === "boolean" && typeof record.seen === "boolean"
       && (record.toolCallId === undefined || typeof record.toolCallId === "string")
+      && (record.resultToolCallId === undefined || typeof record.resultToolCallId === "string")
       && (record.resultTimestamp === undefined || Number.isFinite(record.resultTimestamp))
       && (record.contentHash === undefined || typeof record.contentHash === "string")
       && (record.fileStamp === undefined || typeof record.fileStamp === "string")
@@ -85,6 +87,11 @@ function loadIndex(directory: string): LoadedIndex | undefined {
     if (index.collected !== undefined && (!Array.isArray(index.collected) || !index.collected.every(item => item && typeof item.path === "string" && Number.isFinite(item.at) && (item.finishedAt === undefined || Number.isFinite(item.finishedAt))))) return;
     return { directory, directoryIdentity: `${dir.dev}:${dir.ino}`, path, stamp: stamp(path), index };
   } catch { return; }
+}
+
+/** 前台结果属于发起 bash 的调用；后台结果只有被 agent 停止时才由那次工具调用交付。 */
+function resultCallId(record: RetainedLog): string | undefined {
+  return record.resultToolCallId ?? (record.background ? undefined : record.toolCallId);
 }
 
 /** 引用保护优先于未读七天期限；过期会话只回收日志，运行中的文件始终保留。 */
@@ -168,9 +175,15 @@ export class LogRetention {
       record.endedAt = Math.max(record.endedAt ?? 0, this.now()); this.persist();
     }
   }
+  /** agent 停止后台任务时，终态结果改由这次工具调用交付，已读证据也改认这次结果。 */
+  resultDeliveredBy(path: string, toolCallId: string): void {
+    if (this.closed) return;
+    const record = this.state.records.find(record => record.path === path);
+    if (record && !record.running) { record.resultToolCallId = toolCallId; this.persist(); }
+  }
   observedToolResult(message: { role: string; toolCallId?: string; timestamp?: number; content?: unknown }): void {
     if (this.closed || message.role !== "toolResult" || typeof message.toolCallId !== "string" || !Number.isFinite(message.timestamp)) return;
-    const record = [...this.state.records].reverse().find(record => record.toolCallId === message.toolCallId && !record.running && !record.background);
+    const record = [...this.state.records].reverse().find(record => resultCallId(record) === message.toolCallId && !record.running);
     if (record) {
       record.resultTimestamp = message.timestamp; record.resultKind = "tool"; record.contentHash = contentHash(message.content);
       record.fingerprints = textFingerprints(message.content); record.endedAt = Math.max(record.endedAt ?? 0, message.timestamp!); this.persist();
@@ -204,7 +217,7 @@ export class LogRetention {
       for (const record of records) {
         if ((message.role === "custom" && message.customType === "pi-background-bash:completion" && message.details?.format === "pi-background-bash.job.v1"
           && message.details?.id === record.id && message.details?.output_path === record.path)
-          || (message.role === "toolResult" && record.resultTimestamp !== undefined && message.toolCallId === record.toolCallId && message.timestamp === record.resultTimestamp)) {
+          || (message.role === "toolResult" && record.resultTimestamp !== undefined && message.toolCallId === resultCallId(record) && message.timestamp === record.resultTimestamp)) {
           if (!record.running && record.contentHash && record.contentHash === contentHash(message.content)) this.candidates.set(record.path, record);
         }
       }
