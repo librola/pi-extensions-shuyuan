@@ -9,6 +9,7 @@ import { Type } from "typebox";
 import { dirname, basename } from "node:path";
 import { LogRetention } from "./log-retention.ts";
 import { Backgrounded, getAutoBackground, getDefaultWaitSeconds, JOB_FORMAT, JobManager, MAX_OUTPUT_BYTES, type JobSnapshot } from "./jobs.ts";
+import { createJobsPanelController, type JobsPanelController } from "./jobs-panel.ts";
 import { createJobsWidget, JOBS_WIDGET_SHORTCUT } from "./jobs-widget.ts";
 
 const seconds = (description: string) => Type.Optional(Type.Number({ description, exclusiveMinimum: 0, maximum: 2_147_483_647 / 1000 }));
@@ -121,6 +122,7 @@ export default function backgroundBash(pi: ExtensionAPI): void {
   let currentContext: ExtensionContext | undefined;
   let releaseLiveness: (() => void) | undefined;
   let jobsWidget: ReturnType<typeof createJobsWidget> | undefined;
+  let jobsPanel: JobsPanelController | undefined;
   let mayWake = true;
   let settling = false;
   const pendingWakeIds = new Set<string>();
@@ -143,7 +145,15 @@ export default function backgroundBash(pi: ExtensionAPI): void {
     if (!currentContext?.hasUI || !manager) return;
     try {
       currentContext.ui.setStatus("pi-background-bash", undefined);
+      const allJobs = manager.list();
+      const runningBg = allJobs.filter(job => job.background && job.status === "running").length;
+      const panelLabel = runningBg > 0
+        ? `Bash jobs (${runningBg} running)`
+        : allJobs.length > 0 ? `Bash jobs (${allJobs.length})` : undefined;
+      // Pi Web 将 command: 前缀的状态显示为可点击按钮，CLI 仅作为普通底栏文字展示。
+      currentContext.ui.setStatus("command:/bash-jobs", panelLabel);
       jobsWidget?.refresh();
+      jobsPanel?.notifyChanged();
     } catch (error) {
       // 状态栏属于可选展示，展示失败不能把已经移交的任务变成工具执行失败。
       console.error("[pi-background-bash] Status update failed:", error);
@@ -195,6 +205,7 @@ export default function backgroundBash(pi: ExtensionAPI): void {
     if (ctx.hasUI) {
       const sessionJobs = manager;
       jobsWidget = createJobsWidget(ctx, () => sessionJobs.list());
+      jobsPanel = createJobsPanelController(pi, () => sessionJobs, refreshStatus);
       jobsWidget.refresh();
     }
   };
@@ -205,6 +216,10 @@ export default function backgroundBash(pi: ExtensionAPI): void {
   };
   const shutdown = async () => {
     mayWake = false; settling = false; pendingWakeIds.clear(); requestCompletionIds.clear(); unreadOverflow = false;
+    try { jobsPanel?.close(); } catch (error) {
+      console.error("[pi-background-bash] Jobs panel cleanup failed:", error);
+    }
+    jobsPanel = undefined;
     try { jobsWidget?.dispose(); } catch (error) {
       // 界面已被宿主重置或清理失败时，仍必须继续终止旧会话的进程。
       console.error("[pi-background-bash] Jobs UI cleanup failed:", error);
@@ -216,7 +231,10 @@ export default function backgroundBash(pi: ExtensionAPI): void {
     logRetention = undefined; logRunActive = false;
     releaseLiveness?.();
     releaseLiveness = undefined;
-    if (currentContext?.hasUI) currentContext.ui.setStatus("pi-background-bash", undefined);
+    if (currentContext?.hasUI) {
+      currentContext.ui.setStatus("pi-background-bash", undefined);
+      currentContext.ui.setStatus("command:/bash-jobs", undefined);
+    }
     manager = undefined;
     currentContext = undefined;
   };
@@ -420,11 +438,15 @@ export default function backgroundBash(pi: ExtensionAPI): void {
   const showJobs = async (ctx: ExtensionContext) => {
     if (!ctx.hasUI) return;
     const jobs = getManager(ctx);
+    if (ctx.mode === "tui" && typeof ctx.ui.custom === "function" && jobsPanel) {
+      await jobsPanel.open(ctx);
+      return;
+    }
     if (jobsWidget) jobsWidget.show();
     else ctx.ui.notify(rows(jobs.list()), "info");
   };
   pi.registerCommand("bash-jobs", {
-    description: "List this session's bash jobs",
+    description: "Open this session's bash jobs panel",
     handler: async (_args, ctx) => showJobs(ctx),
   });
   pi.registerShortcut(JOBS_WIDGET_SHORTCUT, {

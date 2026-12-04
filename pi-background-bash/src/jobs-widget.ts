@@ -8,7 +8,7 @@ import type { JobSnapshot } from "./jobs.ts";
 export const JOBS_WIDGET_SHORTCUT = "ctrl+shift+j";
 const WIDGET_KEY = "pi-background-bash";
 
-function formatDuration(seconds: number): string {
+export function formatDuration(seconds: number): string {
   if (seconds <= 0) return "<1s";
   if (seconds < 60) return `${seconds}s`;
   const wholeSeconds = Math.floor(seconds);

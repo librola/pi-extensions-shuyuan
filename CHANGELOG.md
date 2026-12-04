@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 后台 Bash 新增 `/bash-jobs` 任务管理面板：在 Pi Web 0.21+ 通过原生命令网页卡片（`pi-web/v1/claim-ui`，`placement: "panel"`）在右侧标签页打开，支持实时查看运行与历史任务、筛选、输出尾部、两步确认停止和前台转后台，并配合底栏 `command:/bash-jobs` 状态按钮；在 CLI 下打开交互式 TUI 面板。
+- 修复原生任务 widget 在 Pi Web 0.21+ 无头 `tui` 模式下的折叠判断，改为检测真实 TUI 焦点能力。
 - 后台 Bash 移除对扩展版 Pi Web（`piWeb` API v1）的适配代码、浏览器资源、桥接协议、相关测试和文档；保留 CLI 与原版 Pi Web 的原生 widget 和可选保活对接。
 
 ## 0.2.5

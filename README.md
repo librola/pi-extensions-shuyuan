@@ -5,7 +5,7 @@
 | 扩展 | 功能 | 说明 |
 | --- | --- | --- |
 | `pi-error-retry` | 按规则重试模型错误、截断后自动续写，支持规则导入／导出命令 | [文档](pi-error-retry/README.md) |
-| `pi-background-bash` | 受管后台 Bash、完成唤醒、任务查询及 CLI / 原版 Pi Web 原生任务 widget | [文档](pi-background-bash/README.md) |
+| `pi-background-bash` | 受管后台 Bash、完成唤醒、任务查询、CLI / 原版 Pi Web 原生任务 widget 与右侧任务面板 | [文档](pi-background-bash/README.md) |
 
 ## 安装
 

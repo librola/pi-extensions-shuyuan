@@ -331,7 +331,7 @@ for (const fullscreen of [false, true]) {
   });
 }
 
-test("CLI 命令与快捷键共用 widget，查看不插入模型消息或停止后台任务", async t => {
+test("CLI 快捷键切换 widget，查看不插入模型消息或停止后台任务", async t => {
   const e = uiHarness();
   const h = harness({ mode: "tui" });
   Object.assign(h.ctx.ui, e.ui);
@@ -342,7 +342,7 @@ test("CLI 命令与快捷键共用 widget，查看不插入模型消息或停止
   const result = await h.call("bash", { command: "sleep 5; printf done", background: true });
   const id = object(result.structuredContent).job_id;
   const widget = e.widgets.get("pi-background-bash")!;
-  await h.commands.get("bash-jobs").handler("", h.ctx);
+  await h.shortcuts.get(JOBS_WIDGET_SHORTCUT).handler(h.ctx);
   assert.ok(widget.render(80).join("\n").includes(id));
   await h.shortcuts.get(JOBS_WIDGET_SHORTCUT).handler(h.ctx);
   assert.equal(widget.render(80).length, 1);
@@ -385,7 +385,7 @@ test("前台任务和历史完成记录不能撑开 widget，bash_jobs 仍可查
   const foreground = h.call("bash", { command: "sleep 0.15; printf foreground", timeout: 1 });
   const running = object((await h.call("bash_jobs", { action: "list" })).structuredContent).jobs as JobSnapshot[];
   assert.ok(running.some(job => !job.background && job.status === "running"));
-  await h.commands.get("bash-jobs").handler("", h.ctx);
+  await h.shortcuts.get(JOBS_WIDGET_SHORTCUT).handler(h.ctx);
   assert.equal(e.widgets.size, 0, "前台命令运行时也不能显示 widget");
   const finished = await foreground;
   assert.equal(object(finished.structuredContent).output, "foreground");

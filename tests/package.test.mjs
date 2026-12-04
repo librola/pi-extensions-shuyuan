@@ -45,6 +45,7 @@ test("统一 tarball 包含双扩展原生文件，真实 Pi 加载器可从包�
     "pi-error-retry/src/config.ts", "pi-error-retry/src/rules.ts",
     "pi-error-retry/package.json", "pi-background-bash/package.json",
     "pi-background-bash/src/jobs.ts", "pi-background-bash/src/jobs-widget.ts",
+    "pi-background-bash/src/jobs-panel.ts", "pi-background-bash/src/jobs-panel-card.ts",
   ]) assert.ok(files.has(path), path);
   for (const path of files) {
     assert.ok(!/(^|\/)(node_modules|\.git|tests|web)(\/|$)/.test(path), path);
@@ -76,6 +77,8 @@ test("作用域独立 tarball 在真实安装目录内加载，不包含扩展�
   const packed = JSON.parse(npm(["pack", "--workspace=pi-background-bash", "--ignore-scripts", "--json", "--pack-destination", temporary]))[0];
   assert.equal(packed.name, "@librola33/pi-background-bash");
   const files = new Set(packed.files.map(file => file.path));
+  assert.ok(files.has("src/jobs-panel.ts"));
+  assert.ok(files.has("src/jobs-panel-card.ts"));
   for (const path of files) {
     assert.ok(!/(^|\/)web(\/|$)/.test(path), path);
     assert.ok(path !== "src/rpc.ts", path);
