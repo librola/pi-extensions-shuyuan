@@ -8,8 +8,7 @@ import {
 import { Type } from "typebox";
 import { dirname, basename } from "node:path";
 import { LogRetention } from "./log-retention.ts";
-import { Backgrounded, getAutoBackground, getDefaultWaitSeconds, JobManager, MAX_OUTPUT_BYTES, type JobSnapshot } from "./jobs.ts";
-import { JOB_FORMAT, registerJobsRpc } from "./rpc.ts";
+import { Backgrounded, getAutoBackground, getDefaultWaitSeconds, JOB_FORMAT, JobManager, MAX_OUTPUT_BYTES, type JobSnapshot } from "./jobs.ts";
 import { createJobsWidget, JOBS_WIDGET_SHORTCUT } from "./jobs-widget.ts";
 
 const seconds = (description: string) => Type.Optional(Type.Number({ description, exclusiveMinimum: 0, maximum: 2_147_483_647 / 1000 }));
@@ -121,7 +120,6 @@ export default function backgroundBash(pi: ExtensionAPI): void {
   };
   let currentContext: ExtensionContext | undefined;
   let releaseLiveness: (() => void) | undefined;
-  let releaseRpc: (() => void) | undefined;
   let jobsWidget: ReturnType<typeof createJobsWidget> | undefined;
   let mayWake = true;
   let settling = false;
@@ -181,7 +179,7 @@ export default function backgroundBash(pi: ExtensionAPI): void {
         customType: "pi-background-bash:completion", content: report.content,
         display: true, details: { ...job, format: JOB_FORMAT, output: report.output, truncated: report.truncated },
       }, { triggerTurn: false });
-      // 用户从界面停止时只保存事实；模型未发起该操作，不为此重启回合。
+      // 非 agent 路径停止时只保存事实；模型未发起该操作，不为此重启回合。
       if (mayWake && delivery.wake) {
         pendingWakeIds.add(job.id);
         // 指针仍有界；被截尾的未确认任务另保留一个标记，不能因最近任务已读而漏掉唤醒。
@@ -194,7 +192,6 @@ export default function backgroundBash(pi: ExtensionAPI): void {
       refreshStatus();
     }, undefined, logRetention);
     releaseLiveness = holdSession(ctx, manager);
-    releaseRpc = registerJobsRpc(pi.events, manager, ctx.sessionManager.getSessionId(), refreshStatus);
     if (ctx.hasUI) {
       const sessionJobs = manager;
       jobsWidget = createJobsWidget(ctx, () => sessionJobs.list());
@@ -208,8 +205,6 @@ export default function backgroundBash(pi: ExtensionAPI): void {
   };
   const shutdown = async () => {
     mayWake = false; settling = false; pendingWakeIds.clear(); requestCompletionIds.clear(); unreadOverflow = false;
-    releaseRpc?.();
-    releaseRpc = undefined;
     try { jobsWidget?.dispose(); } catch (error) {
       // 界面已被宿主重置或清理失败时，仍必须继续终止旧会话的进程。
       console.error("[pi-background-bash] Jobs UI cleanup failed:", error);

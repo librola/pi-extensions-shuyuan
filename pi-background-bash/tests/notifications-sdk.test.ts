@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import {
-  createAgentSession, createCodemodeExtension, createEventBus, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+  createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
   type AgentSession, type ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
 import { until } from "./helpers.ts";
-import { rpc } from "./rpc-helpers.ts";
 
 const entry = join(dirname(fileURLToPath(import.meta.url)), "../src/index.ts");
 
@@ -41,7 +40,7 @@ for (const useCodemode of [false, true]) {
           const stream = createAssistantMessageEventStream();
           const background = "while [ ! -e bg-finish ]; do sleep 0.01; done; printf completion-token; exit 7";
           const second = "while [ ! -e bg-second-finish ]; do sleep 0.01; done; printf second-completion-token; exit 7";
-          const foreground = "while [ ! -e fg-finish ]; do sleep 0.01; done; printf foreground-token";
+          const foreground = "touch fg-started; while [ ! -e fg-finish ]; do sleep 0.01; done; printf foreground-token";
           const commands = requests === 1 ? [background, ...(scenario === "mixed" ? [second] : [])] : [foreground];
           const args = commands.map(command => ({ command, ...(requests === 1 ? { background: true } : { timeout: 10 }), hard_timeout: 10 }));
           const tool = requests <= 2;
@@ -63,8 +62,7 @@ for (const useCodemode of [false, true]) {
           return stream;
         },
       });
-      const events = createEventBus();
-      const loader = new DefaultResourceLoader({ cwd: root, agentDir: root, settingsManager, eventBus: events,
+      const loader = new DefaultResourceLoader({ cwd: root, agentDir: root, settingsManager,
         additionalExtensionPaths: [entry],
         extensionFactories: [
           ...(useCodemode ? [createCodemodeExtension()] : []),
@@ -82,15 +80,34 @@ for (const useCodemode of [false, true]) {
       ({ session } = await createAgentSession({ cwd: root, agentDir: root, settingsManager, resourceLoader: loader, modelRuntime: runtime, model,
         sessionManager: SessionManager.create(root, join(root, "sessions")), tools: ["bash", "bash_jobs", ...(useCodemode ? ["codemode"] : [])], thinkingLevel: "off" }));
       const errors: unknown[] = [];
-      await session.bindExtensions({ mode: "rpc", uiContext: { setStatus: () => {}, setWidget: () => {}, notify: () => {} } as unknown as ExtensionUIContext, onError: error => errors.push(error) });
+      let widget: { render(width: number): string[] } | undefined;
+      const fakeTui = { terminal: { rows: 40, columns: 300 }, requestRender() {} };
+      const fakeTheme = { fg: (_color: string, text: string) => text };
+      await session.bindExtensions({
+        mode: "rpc",
+        uiContext: {
+          setStatus: () => {},
+          setWidget: (key: string, value: unknown) => {
+            if (key !== "pi-background-bash") return;
+            widget = typeof value === "function" ? value(fakeTui, fakeTheme) : undefined;
+          },
+          notify: () => {},
+        } as unknown as ExtensionUIContext,
+        onError: error => errors.push(error),
+      });
+      const widgetLines = () => widget?.render(300) ?? [];
+      const jobIdFor = (marker: string) => {
+        const lines = widgetLines();
+        const index = lines.findIndex(line => line.includes(marker));
+        return index > 0 ? lines[index - 1]!.match(/job-[0-9a-f]{8}/)?.[0] : undefined;
+      };
       const running = session.prompt("Run both test commands.");
-      await until(async () => (await rpc(events, "list")).data.jobs.length === (scenario === "mixed" ? 3 : 2));
-      const jobs = (await rpc(events, "list")).data.jobs;
-      const id = jobs.find((job: { command: string }) => job.command.includes("bg-finish")).id;
-      const secondId = jobs.find((job: { command: string }) => job.command.includes("bg-second-finish"))?.id;
+      await until(() => existsSync(join(root, "fg-started")) && Boolean(jobIdFor("bg-finish")) && (scenario !== "mixed" || Boolean(jobIdFor("bg-second-finish"))));
+      const id = jobIdFor("bg-finish")!;
+      const secondId = jobIdFor("bg-second-finish");
       const finishBackground = async (jobId = id, marker = "bg-finish") => {
         writeFileSync(join(root, marker), "");
-        await until(async () => (await rpc(events, "status", { id: jobId })).data.job.status === "failed");
+        await until(() => !widgetLines().some(line => line.includes(jobId)));
       };
       const stopped = scenario === "complete-before-stop" || scenario === "complete-after-clear" || scenario === "complete-after-stop";
       if (scenario === "natural" || scenario === "filtered" || scenario === "mixed" || scenario === "complete-before-stop") await finishBackground();

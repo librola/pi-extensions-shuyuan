@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 
+export const JOB_FORMAT = "pi-background-bash.job.v1";
 export const DEFAULT_WAIT_SECONDS = 180;
 export const MAX_LOG_BYTES = 64 * 1024 * 1024;
 export const MAX_OUTPUT_BYTES = 32 * 1024;
@@ -44,7 +45,7 @@ interface Job extends JobSnapshot {
   returned: boolean;
   notified: boolean;
   stopReason?: "stopped" | "output_limit" | "failed";
-  // 用户从界面停止时模型并不知情：仍保存完成记录，但不唤醒模型。
+  // 非 agent 路径停止时模型并不知情：仍保存完成记录，但不唤醒模型。
   stoppedByUser?: boolean;
 }
 export interface CompletionDelivery {
@@ -226,7 +227,7 @@ export class JobManager {
     }
   }
 
-  /** 用户从界面停止任务：后台任务仍保存完成记录，但不唤醒模型。 */
+  /** 外部或用户停止任务：后台任务仍保存完成记录，但不唤醒模型。 */
   async stop(id: string): Promise<JobSnapshot> {
     const job = this.requireJob(id);
     if (job.status === "running") {

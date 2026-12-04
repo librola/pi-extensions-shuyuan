@@ -6,12 +6,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import {
-  createAgentSession, createCodemodeExtension, createEventBus, DefaultResourceLoader,
+  createAgentSession, createCodemodeExtension, DefaultResourceLoader,
   ModelRuntime, SessionManager, SettingsManager,
   type ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
 import { until } from "./helpers.ts";
-import { rpc } from "./rpc-helpers.ts";
 
 const entry = join(dirname(fileURLToPath(import.meta.url)), "../src/index.ts");
 
@@ -52,9 +51,8 @@ for (const useCodemode of [false, true]) {
         return stream;
       },
     });
-    const events = createEventBus();
     const loader = new DefaultResourceLoader({
-      cwd: root, agentDir: root, settingsManager, eventBus: events, additionalExtensionPaths: [entry],
+      cwd: root, agentDir: root, settingsManager, additionalExtensionPaths: [entry],
       extensionFactories: useCodemode ? [createCodemodeExtension()] : [],
       noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     });
@@ -79,15 +77,6 @@ for (const useCodemode of [false, true]) {
     await session.prompt("Start the background test.");
     assert.equal(requests, 2);
     assert.equal(session.isStreaming, false);
-    const leaf = session.sessionManager.getLeafId();
-    const entryCount = session.sessionManager.getEntries().length;
-    const list = await rpc(events, "list");
-    const id = list.data.jobs[0].id;
-    assert.equal((await rpc(events, "status", { id })).success, true);
-    assert.equal((await rpc(events, "output", { id })).success, true);
-    assert.equal(session.sessionManager.getLeafId(), leaf, "只读查询不追加模型上下文或切换分支");
-    assert.equal(session.sessionManager.getEntries().length, entryCount);
-    assert.equal(requests, 2, "只读查询不触发模型请求");
     await until(() => requests === 3);
     await session.waitForIdle();
     assert.match(prompts[1]!, /job_id/);

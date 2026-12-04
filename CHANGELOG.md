@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- 后台 Bash 移除对扩展版 Pi Web（`piWeb` API v1）的适配代码、浏览器资源、桥接协议、相关测试和文档；保留 CLI 与原版 Pi Web 的原生 widget 和可选保活对接。
+
 ## 0.2.5
 
 - 后台 Bash 更新为 `@librola33/pi-background-bash@0.2.6`。
