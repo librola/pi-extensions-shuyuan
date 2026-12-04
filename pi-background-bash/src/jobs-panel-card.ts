@@ -40,12 +40,68 @@ type PanelProps = {
 type CardApi = {
   el: HTMLElement;
   props: PanelProps | undefined;
+  theme?: Record<string, string>;
   locale?: string;
   send(message: unknown): boolean;
   cancel(): boolean;
 };
 
 type FilterMode = "all" | "running" | "finished";
+
+const SAFE_MONO_LIST = [
+  "ui-monospace",
+  "'SFMono-Regular'",
+  "'JetBrains Mono'",
+  "'Fira Code'",
+  "'Cascadia Mono'",
+  "'Cascadia Code'",
+  "Menlo",
+  "Monaco",
+  "Consolas",
+  "'Liberation Mono'",
+  "'DejaVu Sans Mono'",
+  "monospace",
+];
+
+const SAFE_MONO_STACK = SAFE_MONO_LIST.join(", ");
+
+// 沙箱 iframe 没有宿主的 --font-noto-mono 与 @font-face，且宿主默认栈把 PingFang SC /
+// Microsoft YaHei 放在 monospace 之前；过滤掉未定义 var() 与比例中文字体，确保命令与输出始终为真等宽字体。
+function resolveMonoFont(hostMono: string | undefined): string {
+  const custom: string[] = [];
+  const seen: Record<string, boolean> = {};
+  if (typeof hostMono === "string" && hostMono.trim()) {
+    const parts = hostMono.split(",");
+    for (let i = 0; i < parts.length; i += 1) {
+      const raw = parts[i].trim();
+      if (!raw || raw.indexOf("var(") !== -1) continue;
+      const unquoted = raw.replace(/^['"]|['"]$/g, "").trim().toLowerCase();
+      if (
+        !unquoted
+        || unquoted === "monospace"
+        || unquoted === "terminal drawing"
+        || unquoted === "terminal drawing windows"
+        || unquoted === "pingfang sc"
+        || unquoted === "microsoft yahei"
+        || unquoted.indexOf("__noto") === 0
+      ) continue;
+      if (!seen[unquoted]) {
+        seen[unquoted] = true;
+        custom.push(raw);
+      }
+    }
+  }
+  const merged = custom.slice();
+  for (let i = 0; i < SAFE_MONO_LIST.length; i += 1) {
+    const entry = SAFE_MONO_LIST[i];
+    const key = entry.replace(/^['"]|['"]$/g, "").trim().toLowerCase();
+    if (!seen[key]) {
+      seen[key] = true;
+      merged.push(entry);
+    }
+  }
+  return merged.join(", ");
+}
 
 const CSS = `
 * { box-sizing: border-box; }
@@ -183,15 +239,23 @@ const CSS = `
   overflow: hidden;
 }
 .list {
-  flex: 0 1 42%;
-  min-height: 92px;
-  max-height: 50%;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
-  border-bottom: 1px solid var(--border);
-  padding: 6px;
+  padding: 8px 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+}
+.item {
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.item.expanded {
+  border-color: var(--accent);
 }
 .row {
   width: 100%;
@@ -199,18 +263,17 @@ const CSS = `
   font: inherit;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid transparent;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 0;
   background: transparent;
   color: var(--text);
   cursor: pointer;
 }
 .row:hover { background: var(--bg-hover); }
-.row.selected {
+.item.expanded > .row {
   background: var(--bg-selected, var(--bg-hover));
-  border-color: var(--border);
+  border-bottom: 1px solid var(--border);
 }
 .row-head {
   display: flex;
@@ -223,6 +286,14 @@ const CSS = `
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex-wrap: wrap;
+}
+.twisty {
+  display: inline-block;
+  width: 11px;
+  font-size: 11px;
+  color: var(--text-dim);
+  flex-shrink: 0;
 }
 .dot {
   width: 7px;
@@ -235,8 +306,11 @@ const CSS = `
 .dot.completed { background: var(--success, #16a34a); }
 .dot.failed, .dot.timed_out, .dot.output_limit { background: var(--danger, #dc2626); }
 .dot.stopped { background: var(--warning, #d97706); }
+.mono {
+  font-family: var(--jobs-mono, ${SAFE_MONO_STACK});
+  font-variant-ligatures: none;
+}
 .job-id {
-  font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11px;
   font-weight: 600;
 }
@@ -261,31 +335,22 @@ const CSS = `
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .cmd-preview {
-  font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11.5px;
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  padding-left: 17px;
 }
-.detail {
-  flex: 1 1 58%;
-  min-height: 0;
+.item-detail {
   display: flex;
   flex-direction: column;
-  padding: 10px 14px 12px;
+  padding: 10px 10px 11px;
   gap: 8px;
-  overflow: hidden;
-}
-.detail-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  flex-shrink: 0;
+  background: var(--bg);
 }
 .detail-actions {
   display: flex;
@@ -304,7 +369,10 @@ const CSS = `
   border: 1px solid var(--danger, #dc2626);
   background: var(--bg-panel);
   font-size: 12px;
-  flex-shrink: 0;
+}
+.section-label {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 .cmd-full {
   margin: 0;
@@ -312,13 +380,12 @@ const CSS = `
   border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--tool-bg, var(--bg-panel));
-  font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11.5px;
+  line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 76px;
+  max-height: 110px;
   overflow-y: auto;
-  flex-shrink: 0;
 }
 .meta {
   display: flex;
@@ -326,17 +393,13 @@ const CSS = `
   gap: 6px 12px;
   font-size: 11px;
   color: var(--text-muted);
-  flex-shrink: 0;
 }
 .meta-path {
-  font-family: var(--font-mono, ui-monospace, monospace);
   word-break: break-all;
   color: var(--text-dim);
   user-select: all;
 }
 .output-box {
-  flex: 1 1 auto;
-  min-height: 80px;
   display: flex;
   flex-direction: column;
   border-radius: 8px;
@@ -353,15 +416,13 @@ const CSS = `
   border-bottom: 1px solid var(--border);
   font-size: 11px;
   color: var(--text-muted);
-  flex-shrink: 0;
 }
 .output-pre {
   margin: 0;
   padding: 8px 10px;
-  flex: 1 1 auto;
-  min-height: 0;
+  max-height: 300px;
+  min-height: 52px;
   overflow: auto;
-  font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11.5px;
   line-height: 1.45;
   white-space: pre-wrap;
@@ -380,7 +441,6 @@ const CSS = `
 .error-text {
   color: var(--danger, #dc2626);
   font-size: 12px;
-  flex-shrink: 0;
 }
 `;
 
@@ -453,7 +513,7 @@ export default function jobsPanelCard(initial: CardApi) {
   let card = initial;
   let filter: FilterMode = "all";
   let confirmStopId: string | null = null;
-  let lastSelectedId: string | null = null;
+  let lastExpandedId: string | null = null;
   let lastOutputText = "";
 
   const style = el("style");
@@ -499,16 +559,115 @@ export default function jobsPanelCard(initial: CardApi) {
 
   const bodyEl = el("div", "body");
   const listEl = el("div", "list");
-  const detailEl = el("div", "detail");
   const emptyEl = el("div", "empty");
-  bodyEl.append(listEl, detailEl, emptyEl);
+  bodyEl.append(listEl, emptyEl);
 
   root.append(header, noticeEl, bodyEl);
   card.el.replaceChildren(root);
 
   let outputPreRef: HTMLPreElement | null = null;
 
+  function applyMonoFont() {
+    const mono = resolveMonoFont(card.theme ? card.theme["--font-mono"] : undefined);
+    if (root.style && typeof root.style.setProperty === "function") {
+      root.style.setProperty("--jobs-mono", mono);
+    }
+  }
+
+  function buildDetailNode(
+    detail: SelectedDetail,
+    now: number,
+    t: ReturnType<typeof copyTable>,
+    wasAtBottom: boolean,
+    previousScrollTop: number,
+  ): { node: HTMLDivElement; outputPre: HTMLPreElement; outputText: string } {
+    if (detail.status !== "running" && confirmStopId === detail.id) {
+      confirmStopId = null;
+    }
+
+    const box = el("div", "item-detail");
+
+    if (detail.status === "running") {
+      if (confirmStopId === detail.id) {
+        const confirmBar = el("div", "confirm-bar");
+        confirmBar.appendChild(el("span", undefined, t.confirmStop(detail.id)));
+        const confirmActions = el("div", "detail-actions");
+        const yesBtn = el("button", "btn danger-solid", t.confirmYes);
+        yesBtn.type = "button";
+        yesBtn.addEventListener("click", () => {
+          confirmStopId = null;
+          card.send({ type: "stop", id: detail.id });
+        });
+        const cancelBtn = el("button", "btn", t.cancel);
+        cancelBtn.type = "button";
+        cancelBtn.addEventListener("click", () => {
+          confirmStopId = null;
+          render();
+        });
+        confirmActions.append(yesBtn, cancelBtn);
+        confirmBar.appendChild(confirmActions);
+        box.appendChild(confirmBar);
+      } else {
+        const actions = el("div", "detail-actions");
+        if (!detail.background) {
+          const bgBtn = el("button", "btn accent", t.toBackground);
+          bgBtn.type = "button";
+          bgBtn.addEventListener("click", () => {
+            card.send({ type: "background", id: detail.id });
+          });
+          actions.appendChild(bgBtn);
+        }
+        const stopBtn = el("button", "btn danger", t.stop);
+        stopBtn.type = "button";
+        stopBtn.addEventListener("click", () => {
+          confirmStopId = detail.id;
+          render();
+        });
+        actions.appendChild(stopBtn);
+        box.appendChild(actions);
+      }
+    }
+
+    box.appendChild(el("pre", "cmd-full mono", detail.command));
+
+    const meta = el("div", "meta");
+    const end = detail.status === "running" ? now : (detail.ended_at !== undefined ? detail.ended_at : now);
+    const elapsed = formatDuration(Math.max(0, Math.floor((end - detail.started_at) / 1000)));
+    meta.appendChild(el("span", undefined, elapsed));
+    if (detail.exit_code !== undefined) meta.appendChild(el("span", undefined, t.exitCode(detail.exit_code)));
+    if (detail.hard_timeout !== undefined) meta.appendChild(el("span", undefined, t.hardLimit(formatDuration(detail.hard_timeout))));
+    meta.appendChild(el("span", undefined, formatBytes(detail.output_bytes)));
+    meta.appendChild(el("span", "meta-path mono", detail.output_path));
+    box.appendChild(meta);
+
+    if (detail.error) {
+      box.appendChild(el("div", "error-text", detail.error));
+    }
+
+    const outputBox = el("div", "output-box");
+    const outputHead = el("div", "output-head");
+    outputHead.appendChild(el("span", undefined, t.outputLabel));
+    if (detail.truncated) outputHead.appendChild(el("span", undefined, t.truncated));
+    const outputPre = el("pre", "output-pre mono");
+    const nextOutputText = detail.outputError
+      ? detail.outputError
+      : (detail.output || (detail.status === "running" ? t.noOutputYet : t.noOutput));
+    outputPre.textContent = nextOutputText;
+    outputBox.append(outputHead, outputPre);
+    box.appendChild(outputBox);
+
+    const outputChanged = lastExpandedId !== detail.id || lastOutputText !== nextOutputText;
+    if (wasAtBottom && outputChanged) {
+      outputPre.scrollTop = outputPre.scrollHeight;
+    } else if (!wasAtBottom) {
+      outputPre.scrollTop = previousScrollTop;
+    }
+
+    return { node: box, outputPre, outputText: nextOutputText };
+  }
+
   function render() {
+    applyMonoFont();
     const props = card.props;
     const t = copyTable(card.locale);
     titleEl.textContent = t.title;
@@ -541,17 +700,26 @@ export default function jobsPanelCard(initial: CardApi) {
 
     if (!props || props.jobs.length === 0) {
       listEl.style.display = "none";
-      detailEl.style.display = "none";
       emptyEl.style.display = "";
       emptyEl.textContent = t.emptySession;
       confirmStopId = null;
       outputPreRef = null;
+      lastExpandedId = null;
+      lastOutputText = "";
       return;
     }
 
     emptyEl.style.display = "none";
     listEl.style.display = "";
-    detailEl.style.display = "";
+
+    // 重建前记录列表与展开输出框的滚动位置，避免 1 秒刷新时跳动。
+    const listScrollTop = listEl.scrollTop;
+    let wasAtBottom = true;
+    let previousOutputScrollTop = 0;
+    if (outputPreRef && props.selectedId && lastExpandedId === props.selectedId) {
+      previousOutputScrollTop = outputPreRef.scrollTop;
+      wasAtBottom = outputPreRef.scrollHeight - outputPreRef.scrollTop - outputPreRef.clientHeight <= 24;
+    }
 
     const visibleJobs = props.jobs.filter(job => {
       if (filter === "running") return job.status === "running";
@@ -559,25 +727,32 @@ export default function jobsPanelCard(initial: CardApi) {
       return true;
     });
 
+    let nextOutputPre: HTMLPreElement | null = null;
+    let nextExpandedId: string | null = null;
+    let nextOutputText = "";
+
     listEl.replaceChildren();
     if (visibleJobs.length === 0) {
       listEl.appendChild(el("div", "empty", t.emptyFilter));
     } else {
       for (const job of visibleJobs) {
-        const row = el("button", job.id === props.selectedId ? "row selected" : "row");
+        const isExpanded = job.id === props.selectedId && props.selected !== null && props.selected.id === job.id;
+        const itemEl = el("div", isExpanded ? "item expanded" : "item");
+        const row = el("button", "row");
         row.type = "button";
+        row.setAttribute("aria-expanded", isExpanded ? "true" : "false");
         row.addEventListener("click", () => {
-          if (job.id !== props.selectedId) {
-            confirmStopId = null;
-            card.send({ type: "select", id: job.id });
-          }
+          confirmStopId = null;
+          // 再次点击当前已展开任务原地收起；点击其他任务原地切换展开。
+          card.send({ type: "select", id: isExpanded ? null : job.id });
         });
 
         const rowHead = el("div", "row-head");
         const rowLeft = el("div", "row-left");
         rowLeft.append(
+          el("span", "twisty", isExpanded ? "▾" : "▸"),
           el("span", `dot ${job.status}`),
-          el("span", "job-id", job.id),
+          el("span", "job-id mono", job.id),
           el("span", "kind", job.background ? "BG" : "FG"),
           el("span", `status-label ${job.status}`, job.exit_code !== undefined ? `${t.statusText(job.status)} · ${t.exitCode(job.exit_code)}` : t.statusText(job.status)),
         );
@@ -585,123 +760,27 @@ export default function jobsPanelCard(initial: CardApi) {
         const elapsed = formatDuration(Math.max(0, Math.floor((end - job.started_at) / 1000)));
         rowHead.append(rowLeft, el("span", "time", elapsed));
 
-        const cmd = el("div", "cmd-preview", job.command.replace(/[\r\n]+/g, " "));
-        row.append(rowHead, cmd);
-        listEl.appendChild(row);
+        row.appendChild(rowHead);
+        if (!isExpanded) {
+          row.appendChild(el("div", "cmd-preview mono", job.command.replace(/[\r\n]+/g, " ")));
+        }
+        itemEl.appendChild(row);
+
+        if (isExpanded && props.selected) {
+          const built = buildDetailNode(props.selected, props.now, t, wasAtBottom, previousOutputScrollTop);
+          itemEl.appendChild(built.node);
+          nextOutputPre = built.outputPre;
+          nextExpandedId = job.id;
+          nextOutputText = built.outputText;
+        }
+        listEl.appendChild(itemEl);
       }
     }
 
-    const detail = props.selected;
-    if (!detail) {
-      detailEl.replaceChildren();
-      confirmStopId = null;
-      outputPreRef = null;
-      return;
-    }
-
-    if (detail.status !== "running" && confirmStopId === detail.id) {
-      confirmStopId = null;
-    }
-
-    // 保留滚动位置：若用户已在底部或刚切换任务则自动滚到底部。
-    let wasAtBottom = true;
-    let previousScrollTop = 0;
-    if (outputPreRef && lastSelectedId === detail.id) {
-      previousScrollTop = outputPreRef.scrollTop;
-      wasAtBottom = outputPreRef.scrollHeight - outputPreRef.scrollTop - outputPreRef.clientHeight <= 24;
-    }
-
-    detailEl.replaceChildren();
-
-    const detailHead = el("div", "detail-head");
-    const detailLeft = el("div", "row-left");
-    detailLeft.append(
-      el("span", `dot ${detail.status}`),
-      el("span", "job-id", detail.id),
-      el("span", "kind", detail.background ? "BG" : "FG"),
-      el("span", `status-label ${detail.status}`, t.statusText(detail.status)),
-    );
-    const actions = el("div", "detail-actions");
-    if (detail.status === "running") {
-      if (!detail.background) {
-        const bgBtn = el("button", "btn accent", t.toBackground);
-        bgBtn.type = "button";
-        bgBtn.addEventListener("click", () => {
-          card.send({ type: "background", id: detail.id });
-        });
-        actions.appendChild(bgBtn);
-      }
-      if (confirmStopId !== detail.id) {
-        const stopBtn = el("button", "btn danger", t.stop);
-        stopBtn.type = "button";
-        stopBtn.addEventListener("click", () => {
-          confirmStopId = detail.id;
-          render();
-        });
-        actions.appendChild(stopBtn);
-      }
-    }
-    detailHead.append(detailLeft, actions);
-    detailEl.appendChild(detailHead);
-
-    if (confirmStopId === detail.id && detail.status === "running") {
-      const confirmBar = el("div", "confirm-bar");
-      confirmBar.appendChild(el("span", undefined, t.confirmStop(detail.id)));
-      const confirmActions = el("div", "detail-actions");
-      const yesBtn = el("button", "btn danger-solid", t.confirmYes);
-      yesBtn.type = "button";
-      yesBtn.addEventListener("click", () => {
-        confirmStopId = null;
-        card.send({ type: "stop", id: detail.id });
-      });
-      const cancelBtn = el("button", "btn", t.cancel);
-      cancelBtn.type = "button";
-      cancelBtn.addEventListener("click", () => {
-        confirmStopId = null;
-        render();
-      });
-      confirmActions.append(yesBtn, cancelBtn);
-      confirmBar.appendChild(confirmActions);
-      detailEl.appendChild(confirmBar);
-    }
-
-    detailEl.appendChild(el("pre", "cmd-full", detail.command));
-
-    const meta = el("div", "meta");
-    const end = detail.status === "running" ? props.now : (detail.ended_at !== undefined ? detail.ended_at : props.now);
-    const elapsed = formatDuration(Math.max(0, Math.floor((end - detail.started_at) / 1000)));
-    meta.appendChild(el("span", undefined, elapsed));
-    if (detail.exit_code !== undefined) meta.appendChild(el("span", undefined, t.exitCode(detail.exit_code)));
-    if (detail.hard_timeout !== undefined) meta.appendChild(el("span", undefined, t.hardLimit(formatDuration(detail.hard_timeout))));
-    meta.appendChild(el("span", undefined, formatBytes(detail.output_bytes)));
-    meta.appendChild(el("span", "meta-path", detail.output_path));
-    detailEl.appendChild(meta);
-
-    if (detail.error) {
-      detailEl.appendChild(el("div", "error-text", detail.error));
-    }
-
-    const outputBox = el("div", "output-box");
-    const outputHead = el("div", "output-head");
-    outputHead.appendChild(el("span", undefined, t.outputLabel));
-    if (detail.truncated) outputHead.appendChild(el("span", undefined, t.truncated));
-    const outputPre = el("pre", "output-pre");
-    const nextOutputText = detail.outputError
-      ? detail.outputError
-      : (detail.output || (detail.status === "running" ? t.noOutputYet : t.noOutput));
-    outputPre.textContent = nextOutputText;
-    outputBox.append(outputHead, outputPre);
-    detailEl.appendChild(outputBox);
-
-    outputPreRef = outputPre;
-    const outputChanged = lastSelectedId !== detail.id || lastOutputText !== nextOutputText;
-    lastSelectedId = detail.id;
+    listEl.scrollTop = listScrollTop;
+    outputPreRef = nextOutputPre;
+    lastExpandedId = nextExpandedId;
     lastOutputText = nextOutputText;
-    if (wasAtBottom && outputChanged) {
-      outputPre.scrollTop = outputPre.scrollHeight;
-    } else if (!wasAtBottom) {
-      outputPre.scrollTop = previousScrollTop;
-    }
   }
 
   render();

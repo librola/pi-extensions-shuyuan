@@ -139,11 +139,12 @@ class JobsPanelComponent implements Component {
   private readonly tui: TUI;
   private readonly theme: Theme;
   private readonly getProps: () => JobsPanelProps;
-  private readonly onSelect: (id: string) => void;
+  private readonly onToggleExpand: (id: string) => void;
   private readonly onRefresh: () => void;
   private readonly onStop: (id: string) => void;
   private readonly onBackground: (id: string) => void;
   private readonly onClose: () => void;
+  private cursorId: string | null = null;
   private confirmStopId: string | null = null;
   private timer: ReturnType<typeof setInterval> | undefined;
   private disposed = false;
@@ -152,7 +153,7 @@ class JobsPanelComponent implements Component {
     tui: TUI;
     theme: Theme;
     getProps: () => JobsPanelProps;
-    onSelect: (id: string) => void;
+    onToggleExpand: (id: string) => void;
     onRefresh: () => void;
     onStop: (id: string) => void;
     onBackground: (id: string) => void;
@@ -161,7 +162,7 @@ class JobsPanelComponent implements Component {
     this.tui = options.tui;
     this.theme = options.theme;
     this.getProps = options.getProps;
-    this.onSelect = options.onSelect;
+    this.onToggleExpand = options.onToggleExpand;
     this.onRefresh = options.onRefresh;
     this.onStop = options.onStop;
     this.onBackground = options.onBackground;
@@ -186,6 +187,16 @@ class JobsPanelComponent implements Component {
     this.timer = undefined;
   }
 
+  private resolveCursorIndex(props: JobsPanelProps): number {
+    if (!props.jobs.length) { this.cursorId = null; return -1; }
+    if (!this.cursorId || !props.jobs.some(job => job.id === this.cursorId)) {
+      this.cursorId = props.selectedId && props.jobs.some(job => job.id === props.selectedId)
+        ? props.selectedId
+        : props.jobs[0]!.id;
+    }
+    return Math.max(0, props.jobs.findIndex(job => job.id === this.cursorId));
+  }
+
   render(width: number): string[] {
     if (this.disposed) return [];
     const props = this.getProps();
@@ -194,7 +205,7 @@ class JobsPanelComponent implements Component {
     const title = props.runningBackgroundCount > 0 ? `Bash Jobs (${props.runningBackgroundCount})` : "Bash Jobs";
     const lines: string[] = [
       this.theme.fg("accent", title),
-      this.theme.fg("dim", `Running: ${props.runningCount} (${props.runningBackgroundCount} BG) · Total: ${props.totalCount} · ↑↓ select · x stop · b background · r refresh · Esc close`),
+      this.theme.fg("dim", `Running: ${props.runningCount} (${props.runningBackgroundCount} BG) · Total: ${props.totalCount} · ↑↓ select · Enter expand · x stop · b background · r refresh · Esc close`),
     ];
     if (props.notice) {
       lines.push(this.theme.fg(props.notice.kind === "error" ? "error" : "accent", replaceControlCharacters(props.notice.text)));
@@ -204,30 +215,35 @@ class JobsPanelComponent implements Component {
       return lines.map(line => truncateToWidth(line, width));
     }
     lines.push("");
+    const cursorIndex = this.resolveCursorIndex(props);
     const maxList = Math.min(props.jobs.length, 10);
-    const selectedIndex = Math.max(0, props.jobs.findIndex(job => job.id === props.selectedId));
-    const start = Math.max(0, Math.min(selectedIndex - Math.floor(maxList / 2), props.jobs.length - maxList));
+    const start = Math.max(0, Math.min(cursorIndex - Math.floor(maxList / 2), props.jobs.length - maxList));
     for (const job of props.jobs.slice(start, start + maxList)) {
-      const marker = job.id === props.selectedId ? ">" : " ";
+      const isCursor = job.id === this.cursorId;
+      const isExpanded = job.id === props.selectedId && props.selected?.id === job.id;
+      const marker = isCursor ? ">" : " ";
+      const twisty = isExpanded ? "▾" : "▸";
       const end = job.status === "running" ? props.now : (job.ended_at ?? props.now);
       const elapsed = formatDuration(Math.max(0, Math.floor((end - job.started_at) / 1000)));
       const exit = job.exit_code !== undefined ? ` exit ${job.exit_code}` : "";
       const limit = job.hard_timeout !== undefined ? ` · limit ${formatDuration(job.hard_timeout)}` : "";
       const command = replaceControlCharacters(job.command.replace(/[\r\n]+/g, " "));
-      const row = `${marker} ${job.id} ${job.background ? "BG" : "FG"} ${job.status}${exit} ${elapsed}${limit}  ${command}`;
-      lines.push(job.id === props.selectedId ? this.theme.fg("accent", row) : row);
-    }
-    if (props.selected) {
-      const detail = props.selected;
-      lines.push("", this.theme.fg("dim", `Selected: ${detail.id} (${detail.status}) · ${detail.output_path}`));
-      if (this.confirmStopId === detail.id && detail.status === "running") {
-        lines.push(this.theme.fg("warning", `Stop ${detail.id} and its process tree? Press y to confirm, any other key to cancel.`));
-      } else if (detail.outputError) {
-        lines.push(this.theme.fg("muted", replaceControlCharacters(detail.outputError)));
-      } else {
-        const outputLines = (detail.output || (detail.status === "running" ? "(no output yet)" : "(no output)")).split(/\r?\n/);
-        for (const line of outputLines.slice(-12)) {
-          lines.push(this.theme.fg("muted", `  ${replaceControlCharacters(line)}`));
+      const row = `${marker} ${twisty} ${job.id} ${job.background ? "BG" : "FG"} ${job.status}${exit} ${elapsed}${limit}  ${command}`;
+      lines.push(isCursor ? this.theme.fg("accent", row) : row);
+      if (this.confirmStopId === job.id && job.status === "running") {
+        lines.push(this.theme.fg("warning", `    Stop ${job.id} and its process tree? Press y to confirm, any other key to cancel.`));
+      }
+      // 详情和输出原地展开在对应任务下方，而不是固定堆在列表底部。
+      if (isExpanded && props.selected) {
+        const detail = props.selected;
+        lines.push(this.theme.fg("dim", `    Log: ${detail.output_path}`));
+        if (detail.outputError) {
+          lines.push(this.theme.fg("muted", `    ${replaceControlCharacters(detail.outputError)}`));
+        } else {
+          const outputLines = (detail.output || (detail.status === "running" ? "(no output yet)" : "(no output)")).split(/\r?\n/);
+          for (const line of outputLines.slice(-12)) {
+            lines.push(this.theme.fg("muted", `    ${replaceControlCharacters(line)}`));
+          }
         }
       }
     }
@@ -250,27 +266,32 @@ class JobsPanelComponent implements Component {
       return;
     }
     if (data === "r") { this.onRefresh(); return; }
-    if (!props.jobs.length) return;
-    const index = Math.max(0, props.jobs.findIndex(job => job.id === props.selectedId));
+    const index = this.resolveCursorIndex(props);
+    if (index < 0) return;
     if (keys.matches(data, "tui.select.up") || data === "k") {
       const next = props.jobs[Math.max(0, index - 1)];
-      if (next) this.onSelect(next.id);
+      if (next) { this.cursorId = next.id; this.tui.requestRender(); }
       return;
     }
     if (keys.matches(data, "tui.select.down") || data === "j") {
       const next = props.jobs[Math.min(props.jobs.length - 1, index + 1)];
-      if (next) this.onSelect(next.id);
+      if (next) { this.cursorId = next.id; this.tui.requestRender(); }
       return;
     }
-    const selected = props.jobs[index];
-    if (!selected || selected.status !== "running") return;
+    const current = props.jobs[index];
+    if (!current) return;
+    if (matchesKey(data, Key.enter) || data === " ") {
+      this.onToggleExpand(current.id);
+      return;
+    }
+    if (current.status !== "running") return;
     if (data === "x" || data === "s") {
-      this.confirmStopId = selected.id;
+      this.confirmStopId = current.id;
       this.tui.requestRender();
       return;
     }
-    if (data === "b" && !selected.background) {
-      this.onBackground(selected.id);
+    if (data === "b" && !current.background) {
+      this.onBackground(current.id);
     }
   }
 
@@ -304,8 +325,8 @@ export function createJobsPanelController(
     const sorted = sortJobs(jobs.list());
     const runningCount = sorted.filter(job => job.status === "running").length;
     const runningBackgroundCount = sorted.filter(job => job.background && job.status === "running").length;
-    if (!selectedId || !sorted.some(job => job.id === selectedId)) {
-      selectedId = sorted[0]?.id ?? null;
+    if (selectedId && !sorted.some(job => job.id === selectedId)) {
+      selectedId = null;
     }
     const target = selectedId ? sorted.find(job => job.id === selectedId) : undefined;
     let selected: JobsPanelSelectedDetail | null = null;
@@ -382,12 +403,20 @@ export function createJobsPanelController(
       triggerRender();
       return;
     }
-    if (typeof message.id !== "string" || !message.id) return;
     if (message.type === "select") {
-      selectedId = message.id;
-      notice = undefined;
-      triggerRender();
-    } else if (message.type === "stop") {
+      if (message.id === null) {
+        selectedId = null;
+        notice = undefined;
+        triggerRender();
+      } else if (typeof message.id === "string" && message.id) {
+        selectedId = message.id;
+        notice = undefined;
+        triggerRender();
+      }
+      return;
+    }
+    if (typeof message.id !== "string" || !message.id) return;
+    if (message.type === "stop") {
       void stopJob(message.id);
     } else if (message.type === "background") {
       backgroundJob(message.id);
@@ -418,7 +447,7 @@ export function createJobsPanelController(
             tui,
             theme,
             getProps: buildProps,
-            onSelect: id => { selectedId = id; notice = undefined; triggerRender(); },
+            onToggleExpand: id => { selectedId = selectedId === id ? null : id; notice = undefined; triggerRender(); },
             onRefresh: () => { notice = undefined; triggerRender(); },
             onStop: id => { void stopJob(id); },
             onBackground: id => { backgroundJob(id); },

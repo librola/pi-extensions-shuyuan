@@ -127,11 +127,17 @@ test("/bash-jobs 发出右侧面板 claim，支持实时查询、停止（不唤
   assert.equal(custom.openCount, 1);
   assert.ok(h.notifications.some(message => message.includes("already open")));
 
-  // 初始 props 包含任务与输出尾部。
+  // 初始默认全部折叠，选中任务后原地展开并返回输出尾部，再传 null 可收起。
   const initialProps = claims[0]!.props() as JobsPanelProps;
   assert.equal(initialProps.runningBackgroundCount, 1);
-  assert.equal(initialProps.selectedId, bgId);
-  assert.equal(initialProps.selected?.output, "bg-out");
+  assert.equal(initialProps.selectedId, null);
+  assert.equal(initialProps.selected, null);
+  claims[0]!.onMessage({ type: "select", id: bgId });
+  const expandedProps = claims[0]!.props() as JobsPanelProps;
+  assert.equal(expandedProps.selectedId, bgId);
+  assert.equal(expandedProps.selected?.output, "bg-out");
+  claims[0]!.onMessage({ type: "select", id: null });
+  assert.equal((claims[0]!.props() as JobsPanelProps).selectedId, null);
 
   // 启动一个前台任务，在面板中将其移交后台。
   const fgPromise = h.call("bash", { command: "printf fg-out; sleep 5", timeout: 20 });
@@ -179,10 +185,20 @@ test("CLI TUI 任务面板支持上下选择、两步确认停止、Esc 关闭�
   const openPromise = h.commands.get("bash-jobs").handler("", h.ctx);
   await until(() => custom.active !== null);
 
-  const lines = custom.active!.component.render(100).join("\n");
-  assert.match(lines, /Bash Jobs \(2\)/);
-  assert.ok(lines.includes(first) && lines.includes(second));
+  const lines = custom.active!.component.render(100);
+  assert.match(lines.join("\n"), /Bash Jobs \(2\)/);
+  assert.ok(lines.join("\n").includes(first) && lines.join("\n").includes(second));
   assert.equal(activeTimers.size, timersBeforeOpen + 1);
+
+  // 按 Enter 原地展开当前行：展开内容位于第一条与第二条任务行之间，再按 Enter 原地收起。
+  custom.active!.component.handleInput!("\r");
+  const expandedLines = custom.active!.component.render(100);
+  const jobRowIndices = expandedLines.map((line, index) => (/^[> ] [▾▸] job-/.test(line) ? index : -1)).filter(index => index >= 0);
+  const logIdx = expandedLines.findIndex(line => line.includes("Log:"));
+  assert.equal(jobRowIndices.length, 2);
+  assert.ok(logIdx > jobRowIndices[0]! && logIdx < jobRowIndices[1]!, "TUI 详情应原地展开在两项任务之间");
+  custom.active!.component.handleInput!("\r");
+  assert.equal(custom.active!.component.render(100).some(line => line.includes("Log:")), false);
 
   // 按 x 进入确认态，按 n 取消不停止任务；再按 x + y 确认停止。
   custom.active!.component.handleInput!("x");
@@ -208,20 +224,29 @@ test("浏览器卡片源码可被 Node 直接剥离类型、无外部导入且�
   const mod = await import(`data:text/javascript;base64,${Buffer.from(stripped).toString("base64")}`);
   assert.equal(typeof mod.default, "function");
 
-  // 用轻量 DOM 桩验证空态、任务列表、筛选、两步确认停止、转入后台、刷新和 dispose。
+  // 用轻量 DOM 桩验证空态、原地展开/收起、等宽字体净化、两步确认停止、转入后台、刷新和 dispose。
   class FakeNode {
     tagName: string;
     className = "";
     textContent = "";
     type = "";
-    style: Record<string, string> = {};
+    attrs = new Map<string, string>();
+    props = new Map<string, string>();
+    style: Record<string, any>;
     children: FakeNode[] = [];
     parentNode: FakeNode | null = null;
     scrollTop = 0;
     scrollHeight = 100;
     clientHeight = 100;
     private listeners = new Map<string, Array<() => void>>();
-    constructor(tag: string) { this.tagName = tag.toUpperCase(); }
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+      const props = this.props;
+      this.style = {
+        setProperty(name: string, value: string) { props.set(name, value); },
+      };
+    }
+    setAttribute(name: string, value: string) { this.attrs.set(name, value); }
     appendChild(child: FakeNode) { child.parentNode = this; this.children.push(child); return child; }
     removeChild(child: FakeNode) { this.children = this.children.filter(c => c !== child); child.parentNode = null; return child; }
     append(...items: Array<FakeNode | string>) {
@@ -255,6 +280,9 @@ test("浏览器卡片源码可被 Node 直接剥离类型、无外部导入且�
     const baseCard = {
       el: root as unknown as HTMLElement,
       locale: "zh-CN",
+      theme: {
+        "--font-mono": "\"Terminal Drawing\", \"Terminal Drawing Windows\", var(--font-noto-mono), 'JetBrains Mono', 'PingFang SC', 'Microsoft YaHei', monospace",
+      },
       send: (message: unknown) => { sent.push(message); return true; },
       cancel: () => true,
     };
@@ -263,6 +291,15 @@ test("浏览器卡片源码可被 Node 直接剥离类型、无外部导入且�
       props: { now: 1000, runningCount: 0, runningBackgroundCount: 0, totalCount: 0, jobs: [], selectedId: null, selected: null },
     });
     assert.match(root.allText(), /当前会话还没有 Bash 任务/);
+
+    // 校验宿主 --font-mono 中的未定义 var() 与比例中文字体被清理，确保真等宽字体。
+    const panelNode = root.findAll(n => n.className === "jobs-panel")[0]!;
+    const resolvedMono = panelNode.props.get("--jobs-mono") ?? "";
+    assert.ok(resolvedMono.includes("JetBrains Mono"));
+    assert.ok(resolvedMono.endsWith("monospace"));
+    assert.ok(!resolvedMono.includes("var("));
+    assert.ok(!resolvedMono.includes("PingFang SC"));
+    assert.ok(!resolvedMono.includes("Microsoft YaHei"));
 
     instance.update({
       ...baseCard,
@@ -282,15 +319,34 @@ test("浏览器卡片源码可被 Node 直接剥离类型、无外部导入且�
     assert.match(root.allText(), /1 运行中/);
     assert.match(root.allText(), /hello/);
 
+    // 详情原地渲染在第一条任务项 .item 内部（紧贴该任务，位于第二条任务之前）。
+    const items = root.findAll(n => n.className === "item" || n.className === "item expanded");
+    assert.equal(items.length, 2);
+    assert.equal(items[0]!.className, "item expanded");
+    assert.equal(items[0]!.findAll(n => n.className === "item-detail").length, 1);
+    assert.equal(items[1]!.findAll(n => n.className === "item-detail").length, 0);
+
+    // 命令全文、命令预览和输出均带 mono 类。
+    assert.equal(items[0]!.findAll(n => n.className === "cmd-full mono").length, 1);
+    assert.equal(items[0]!.findAll(n => n.className === "output-pre mono").length, 1);
+    assert.equal(items[1]!.findAll(n => n.className === "cmd-preview mono").length, 1);
+
+    // 再次点击已展开任务行应发送 select null 原地收起；点击未展开任务发送 select 该任务。
+    items[0]!.findAll(n => n.className === "row")[0]!.click();
+    assert.deepEqual(sent.at(-1), { type: "select", id: null });
+    items[1]!.findAll(n => n.className === "row")[0]!.click();
+    assert.deepEqual(sent.at(-1), { type: "select", id: "job-00000002" });
+
     // 点击“转入后台”
     const bgBtn = root.findAll(n => n.tagName === "BUTTON" && n.textContent === "转入后台")[0]!;
     bgBtn.click();
     assert.deepEqual(sent.at(-1), { type: "background", id: "job-00000001" });
 
     // 点击“停止任务”先展开确认条，再点“确认停止”才发送 stop
+    const sentBeforeStop = sent.length;
     const stopBtn = root.findAll(n => n.tagName === "BUTTON" && n.textContent === "停止任务")[0]!;
     stopBtn.click();
-    assert.equal(sent.length, 1);
+    assert.equal(sent.length, sentBeforeStop);
     const confirmBtn = root.findAll(n => n.tagName === "BUTTON" && n.textContent === "确认停止")[0]!;
     confirmBtn.click();
     assert.deepEqual(sent.at(-1), { type: "stop", id: "job-00000001" });
