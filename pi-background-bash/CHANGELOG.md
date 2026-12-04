@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 修复原生任务 widget 在 Pi Web 0.21+ 无头 `tui` 模式下的交互判断：改为检测真实 TUI 焦点能力（`getFocusedComponent`），避免无头宿主被折叠成无法按键展开的快捷键摘要。
 - 移除对扩展版 Pi Web（`piWeb` API v1）的适配代码、浏览器资源、桥接协议、相关测试和文档；继续通过原生 `setWidget` 与可选 `session-liveness` 支持 CLI 和原版 Pi Web。
 
 ## 0.2.6

@@ -45,7 +45,7 @@ pi -e ~/pi-dev/pi-extensions-shuyuan/pi-background-bash/src/index.ts
 
 - CLI：输入框下方默认只显示摘要。`Ctrl+Shift+J` 原位展开/收起同一个 widget，`/bash-jobs` 原位展开；组合键需要终端支持其编码，不识别时使用命令。之前单行鼠标点击打开弹层的入口已移除。
 - CLI 展开时：方向键、Page Up/Down、Home/End 查看列表；Esc 只收起，不移动编辑器焦点，也不停止主 agent 或后台任务。其他弹层拥有输入焦点时不会拦截它的按键。
-- RPC / 原版 Pi Web：widget 提供完整的运行中后台任务列表，由原版 Pi Web 自带的底栏按钮负责折叠和展开；不依赖终端鼠标回调、CLI 快捷键或 `custom()` 弹层。`/bash-jobs` 也通过 widget 提供信息，不再只是文本通知。
+- RPC / 原版 Pi Web（含 0.21+ 无头 `tui` 模式）：widget 检测真实 TUI 焦点能力（`getFocusedComponent`），在无头宿主下直接提供完整的运行中后台任务列表，由原版 Pi Web 自带的底栏按钮负责折叠和展开；不依赖终端鼠标回调、CLI 快捷键或 `custom()` 弹层。`/bash-jobs` 也通过 widget 提供信息，不再只是文本通知。
 - 列表只包含 `background && status === "running"` 的任务，不显示前台任务或已结束任务；显示任务 ID、耗时和命令预览，命令预览最多 200 个终端显示列。耗时按整秒显示为 `1h 2m 3s`，省略为零的单位，不满一秒显示 `<1s`。命令有有效硬执行时限时另显示 `hard limit 2h` 等总时限，保留小数秒；它来自 `hard_timeout`，或关闭自动移交时显式设置的 `timeout`。这是整个命令的执行上限，不是后台剩余倒计时，移交不会重置。没有硬时限则不显示。
 - 查看不调用模型、不插入会话消息，也不自动读取日志或停止任务；只有后台任务运行时每秒更新耗时，最后一个后台任务结束后移除 widget 并释放计时器。会话关闭、树导航、替换或 reload 同样释放 widget、输入监听和计时器。
 

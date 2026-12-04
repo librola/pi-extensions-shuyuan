@@ -113,9 +113,9 @@ class JobsWidget implements Component {
   dispose(): void { this.disposed = true; if (this.timer) clearInterval(this.timer); this.timer = undefined; this.inputOwner = null; }
 }
 
-/** 用同一套原生 widget 支持 CLI 和 RPC；不创建额外点击入口或弹层。 */
+/** 用同一套原生 widget 支持 CLI 和 Pi Web（含 0.21+ 的无头 tui 模式）；不创建额外点击入口或弹层。 */
 export function createJobsWidget(ctx: ExtensionContext, getJobs: () => JobSnapshot[]) {
-  const interactive = ctx.mode === "tui";
+  const canListenInput = ctx.mode === "tui" && typeof ctx.ui.onTerminalInput === "function";
   let disposed = false;
   let registered = false;
   let expanded = false;
@@ -123,7 +123,7 @@ export function createJobsWidget(ctx: ExtensionContext, getJobs: () => JobSnapsh
   let widget: JobsWidget | undefined;
   const getRunningJobs = () => getJobs().filter(job => job.background && job.status === "running");
   const collapse = () => { expanded = false; refresh(); };
-  const unsubscribe = interactive ? ctx.ui.onTerminalInput(data => {
+  const unsubscribe = canListenInput ? ctx.ui.onTerminalInput(data => {
     if (!disposed && widget?.handleInput(data)) return { consume: true };
   }) : undefined;
 
@@ -141,6 +141,9 @@ export function createJobsWidget(ctx: ExtensionContext, getJobs: () => JobSnapsh
       ctx.ui.setWidget(WIDGET_KEY, (tui, theme) => {
         // 已结束的一批任务不能通过迟到工厂重新显示，或覆盖后来新启动的任务。
         if (disposed || currentGeneration !== generation || !getRunningJobs().length) return new Text("");
+        // Pi Web 0.21+ 也以 mode="tui" 绑定扩展，但传入的无头 TUI 没有焦点管理与终端按键输入；
+        // 仅真实交互 TUI（提供 getFocusedComponent）才默认折叠并接管快捷键滚动。
+        const interactive = ctx.mode === "tui" && typeof (tui as { getFocusedComponent?: unknown }).getFocusedComponent === "function";
         // 重建先继承按键归属，再清理旧实例；不假定宿主会代管它的计时器。
         const previous = widget;
         widget = new JobsWidget(tui, theme, getRunningJobs, () => expanded, collapse, interactive, previous);

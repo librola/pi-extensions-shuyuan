@@ -211,6 +211,37 @@ test("RPC widget 总是提供完整列表，不依赖 TUI 鼠标、焦点、快�
   assert.equal(removed, 1, "仅有前台和历史任务时，命令不会重新注册 RPC widget");
 });
 
+test("Pi Web 0.21+ 无头 tui 模式下默认直接输出完整后台任务列表，不折叠成快捷键摘要", t => {
+  const snapshots = jobs(4);
+  let factory: ((tui: TUI, theme: Theme) => Component) | undefined;
+  const ctx = {
+    mode: "tui", hasUI: true,
+    ui: {
+      setWidget: (_key: string, value?: typeof factory) => { factory = value; },
+      onTerminalInput: () => () => {},
+    },
+  } as unknown as ExtensionContext;
+  const view = createJobsWidget(ctx, () => snapshots);
+  t.after(() => view.dispose());
+  view.refresh();
+  assert.ok(factory);
+  // 模拟 Pi Web 0.21+ 的 createHeadlessCustomUiTui：无 getFocusedComponent。
+  const headlessTui = Object.freeze({
+    terminal: Object.freeze({ columns: 92, rows: 40, kittyProtocolActive: false }),
+    requestRender() {},
+    stop() { throw new Error("no terminal handover"); },
+    start() { throw new Error("no terminal handover"); },
+  }) as unknown as TUI;
+  const theme = { fg: (_color: string, text: string) => text } as Theme;
+  const component = factory(headlessTui, theme);
+  const text = component.render(92).join("\n");
+  assert.match(text, /Bash jobs: 4 background running/);
+  assert.doesNotMatch(text, /Ctrl\+Shift\+J: expand/);
+  assert.doesNotMatch(text, /PgUp PgDn/);
+  for (let i = 0; i < 4; i++) assert.match(text, new RegExp(`job-0000000${i} BG running`));
+  assert.equal(component.handleInput?.("\x1b"), false);
+});
+
 test("widget 工厂重建释放旧实例，并保留原按键归属", t => {
   const active = new Set<unknown>();
   t.mock.method(globalThis, "setInterval", () => { const timer = { unref() {} }; active.add(timer); return timer; });
