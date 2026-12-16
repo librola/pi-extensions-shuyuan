@@ -366,3 +366,25 @@ test("回收墓碑按完成时间保留，早启动晚结束的最近任务仍�
   assert.equal((await store.collect()).deleted, 25);
   assert.equal(store.wasCollected(late.path), true);
 });
+
+
+test("会话末尾存在非活跃条目与空行时仍取最近活跃时间，且缓存目录名为独立扁平字符串", async t => {
+  const f = fixture(t); const path = join(f.root, "pi-background-bash-ABC123", "job-12345678.log");
+  const activeTime = f.now() - 5000;
+  const activeIso = new Date(activeTime).toISOString();
+  const trailingIso = new Date(f.now()).toISOString();
+  // 制造 > 256 KiB 的会话内容，确保原文进入 V8 large object space。
+  const padding = "x".repeat(300 * 1024);
+  const entries = [
+    { type: "session", id: "test", version: 3, cwd: f.root, timestamp: activeIso },
+    { type: "message", id: "u1", parentId: null, timestamp: activeIso, message: { role: "user", content: `${path} ${padding}` } },
+    { type: "thinking_level_change", id: "t1", parentId: "u1", timestamp: trailingIso, thinkingLevel: "medium" },
+  ];
+  writeFileSync(f.file, entries.map(entry => JSON.stringify(entry)).join("\n") + "\n\n");
+  const scanner = new SessionLogScanner();
+  const scan = await scanner.scan(f.sessions, f.root, new Set(["pi-background-bash-ABC123"]));
+  assert.equal(scan.complete, true);
+  const ctx = scan.contexts.get(f.file)!;
+  assert.equal(ctx.activityAt, activeTime);
+  assert.equal(ctx.references.has(path), true);
+});

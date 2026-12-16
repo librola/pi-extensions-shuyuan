@@ -66,13 +66,19 @@ function validateEntries(records: any[]): void {
 }
 
 function activityFromText(text: string): number {
-  const lines = text.trimEnd().split("\n");
-  for (let index = lines.length - 1; index >= 0; index--) {
-    const entry = JSON.parse(lines[index]!);
-    if (!["session", "message", "custom_message", "session_info", "context_edit", "compaction", "branch_summary"].includes(entry.type)) continue;
-    const time = Date.parse(entry.timestamp);
-    if (!Number.isFinite(time)) return Infinity;
-    return time;
+  // 从文件末尾倒序找最近一条有效记录，避免对大文件执行 trimEnd().split("\n")：
+  // V8 的 trim/split 会产生指向原串的 SlicedString，一旦有切片逃逸就会钉住整份文件缓冲。
+  let end = text.length;
+  while (end > 0) {
+    while (end > 0 && (text[end - 1] === "\n" || text[end - 1] === "\r")) end--;
+    if (end === 0) break;
+    const start = text.lastIndexOf("\n", end - 1) + 1;
+    const entry = JSON.parse(text.slice(start, end));
+    if (["session", "message", "custom_message", "session_info", "context_edit", "compaction", "branch_summary"].includes(entry.type)) {
+      const time = Date.parse(entry.timestamp);
+      return Number.isFinite(time) ? time : Infinity;
+    }
+    end = start - 1;
   }
   return Infinity;
 }
@@ -111,7 +117,9 @@ export class SessionLogScanner {
           bytes += stat.size;
           if (stat.size > 256 * 1024 * 1024 || bytes > 2 * 1024 * 1024 * 1024) { complete = false; continue; }
           const text = await readFile(path, "utf8");
-          const directories = new Set([...text.matchAll(/pi-background-bash-[A-Za-z0-9]{6}/g)].map(match => match[0]));
+          // V8 正则 match[0] 是指向 text 的 SlicedString；缓存前强制拷贝为独立扁平字符串，
+          // 否则一个 24 字符的目录名会把整份上百 MiB 的会话原文钉在 large_object_space 中无法回收。
+          const directories = new Set([...text.matchAll(/pi-background-bash-[A-Za-z0-9]{6}/g)].map(match => Buffer.from(match[0], "utf8").toString("utf8")));
           const activityAt = activityFromText(text);
           let context = { activityAt, references: new Set<string>(), stamp };
           if (relevant(directories)) {
